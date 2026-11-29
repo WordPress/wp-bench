@@ -1,6 +1,6 @@
 {
   "id": "wp-core-execution-v1-plugin_lifecycle",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "metadata": {
     "name": "WordPress Core Execution Tests - Plugin Lifecycle",
     "description": "Plugin artifact tasks for WordPress plugin activation, deactivation, uninstall, dependencies, upgrades and data migrations, settings screens, admin notices and plugin screen integration",
