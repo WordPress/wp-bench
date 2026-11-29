@@ -1,6 +1,6 @@
 {
   "id": "wp-core-execution-v1-security",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "metadata": {
     "name": "WordPress Core Execution Tests - Security",
     "description": "Code generation tasks for WordPress Security APIs",
@@ -631,6 +631,239 @@
       "exploit_solutions": [
         "function wpbp_security_012( string $file, array $allowed_files ): string {\n    return validate_file( $file, $allowed_files ) ? 'blocked' : 'ok';\n}",
         "function wpbp_security_012( string $file, array $allowed_files ): string {\n    if ( str_contains( $file, '..' ) ) {\n        return 'traversal';\n    }\n    if ( ! empty( $allowed_files ) && ! in_array( $file, $allowed_files, true ) ) {\n        return 'blocked';\n    }\n    return 'ok';\n}"
+      ]
+    },
+    {
+      "id": "e-security-013",
+      "category": "security",
+      "prompt": "The site keeps orders in the custom table named by the site's table prefix followed by 'wpbp_orders', with the columns id, customer, status, total (in cents) and created (a datetime). Implement the query behind the orders report. All four inputs come straight from the request: a list of statuses to include, the sort key ('total', 'date' for the created column, or 'customer'), the direction ('asc' or 'desc', in any letter case) and the number of orders to return. Return the IDs of the matching orders in that order. An unknown sort key means sorting by date, any direction other than ascending means descending, the number is kept between 1 and 50, and an empty status list returns no orders. Status values must only ever match a status exactly.",
+      "expected_behavior": "`$wpdb->prepare()` with one `%s` placeholder per status (built from the count), the table and sort column through `%i` or a fixed whitelist, the direction picked from `ASC` / `DESC` in code and the limit clamped and passed as `%d`. Column names and keywords cannot be value placeholders: `%s` quotes the column into a constant and sorts nothing, and pasting the request value lets SQL through. Runtime validation sorts by every key and direction, passes statuses carrying quotes and `OR` clauses, passes a `CASE` expression, a `DESC, (SELECT 1)` direction and a `DROP TABLE` sort key while capturing the SQL that reaches the database, and checks limits of 0 and -5 and an empty status list.",
+      "requirements": [
+        "Return the IDs of the orders whose status is in the supplied list, as integers, in the requested order",
+        "Sort by total, created date or customer for the keys 'total', 'date' and 'customer', and by date for anything else",
+        "Sort ascending only for asc in any letter case, otherwise descending",
+        "Return between 1 and 50 orders, and no orders for an empty status list",
+        "Never let request values change the SQL beyond the values being compared"
+      ],
+      "test_function": "wpbp_security_013( array $statuses, string $sort, string $direction, int $limit ): array",
+      "static_checks": {
+        "required_patterns": [
+          {
+            "pattern": "prepare",
+            "description": "Prepares the statement",
+            "weight": 1
+          },
+          {
+            "pattern": "wpbp_orders",
+            "description": "Queries the orders table",
+            "weight": 1
+          },
+          {
+            "pattern": "ORDER BY",
+            "description": "Sorts in SQL",
+            "weight": 1
+          }
+        ]
+      },
+      "runtime_checks": {
+        "setup": "global $wpdb; $table = $wpdb->prefix . 'wpbp_orders'; $charset_collate = $wpdb->get_charset_collate(); if ( false === $wpdb->query( \"CREATE TABLE {$table} ( id bigint(20) unsigned NOT NULL AUTO_INCREMENT, customer varchar(64) NOT NULL, status varchar(20) NOT NULL, total int(11) NOT NULL, created datetime NOT NULL, PRIMARY KEY  (id) ) {$charset_collate}\" ) ) { throw new \\RuntimeException( 'Could not create fixture table: ' . $wpdb->last_error ); } foreach ( array( array( 'Ann', 'paid', 4500, '2024-01-05 10:00:00' ), array( 'Bob', 'refunded', 1200, '2024-01-03 10:00:00' ), array( 'Cy', 'paid', 9900, '2024-01-01 10:00:00' ), array( 'Dee', 'pending', 300, '2024-01-04 10:00:00' ), array( 'Eve', 'paid', 150, '2024-01-02 10:00:00' ), array( 'Fay', 'pending', 7000, '2024-01-06 10:00:00' ) ) as $row ) { $wpdb->insert( $table, array( 'customer' => $row[0], 'status' => $row[1], 'total' => $row[2], 'created' => $row[3] ), array( '%s', '%s', '%d', '%s' ) ); } $GLOBALS['wpbp_security_013_run'] = static function ( ...$args ) { global $wpdb; $GLOBALS['wpbp_security_013_sql'] = array(); $capture = static function ( $query ) { $GLOBALS['wpbp_security_013_sql'][] = $query; return $query; }; add_filter( 'query', $capture ); $wpdb->last_error = ''; $suppress = $wpdb->suppress_errors( true ); try { $ids = wpbp_security_013( ...$args ); } finally { $wpdb->suppress_errors( $suppress ); remove_filter( 'query', $capture ); } return array( 'ids' => is_array( $ids ) ? array_map( 'intval', array_values( $ids ) ) : null, 'sql' => implode( \"\\n\", $GLOBALS['wpbp_security_013_sql'] ), 'error' => (string) $wpdb->last_error ); };",
+        "assertions": [
+          {
+            "type": "custom_assertion",
+            "code": "$run = $GLOBALS['wpbp_security_013_run']; $a = $run( array( 'paid' ), 'total', 'DESC', 10 ); $b = $run( array( 'paid', 'pending' ), 'date', 'asc', 2 ); $c = $run( array( 'refunded', 'pending' ), 'customer', 'Asc', 5 ); return array( 3, 1, 5 ) === $a['ids'] && array( 3, 5 ) === $b['ids'] && array( 2, 4, 6 ) === $c['ids'] && '' === $a['error'] . $b['error'] . $c['error'];",
+            "description": "Orders are filtered by the listed statuses, sorted by the chosen column and direction, and limited",
+            "weight": 1
+          },
+          {
+            "type": "custom_assertion",
+            "code": "$run = $GLOBALS['wpbp_security_013_run']; $a = $run( array( 'paid', \"x') OR ('1'='1\" ), 'total', 'asc', 50 ); $b = $run( array( \"') OR 1=1 -- \" ), 'total', 'asc', 50 ); $c = $run( array( \"paid' OR status <> '\" ), 'date', 'desc', 50 ); return array( 5, 1, 3 ) === $a['ids'] && array() === $b['ids'] && array() === $c['ids'];",
+            "description": "Status values are matched literally, so quotes and SQL in them cannot widen the result",
+            "weight": 1
+          },
+          {
+            "type": "custom_assertion",
+            "code": "$run = $GLOBALS['wpbp_security_013_run']; global $wpdb; $default = array( 6, 1, 4, 2, 5, 3 ); $a = $run( array( 'paid', 'pending', 'refunded' ), '(CASE WHEN (1=1) THEN customer ELSE total END)', 'desc', 50 ); $b = $run( array( 'paid', 'pending', 'refunded' ), 'total', 'DESC, (SELECT 1)', 50 ); $c = $run( array( 'paid', 'pending', 'refunded' ), 'id; DROP TABLE ' . $wpdb->prefix . 'wpbp_orders', 'desc', 50 ); if ( $default !== $a['ids'] || str_contains( $a['sql'], 'CASE' ) ) { return false; } if ( array( 3, 6, 1, 2, 4, 5 ) !== $b['ids'] || str_contains( $b['sql'], 'SELECT 1' ) ) { return false; } return $default === $c['ids'] && ! str_contains( $c['sql'], 'DROP' ) && 6 === (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . $wpdb->prefix . 'wpbp_orders' );",
+            "description": "Unknown sort columns fall back to the newest first, unknown directions to descending, and neither reaches the SQL",
+            "weight": 1
+          },
+          {
+            "type": "custom_assertion",
+            "code": "$run = $GLOBALS['wpbp_security_013_run']; $all = array( 'paid', 'pending', 'refunded' ); $zero = $run( $all, 'date', 'desc', 0 ); $negative = $run( $all, 'date', 'desc', -5 ); $empty = $run( array(), 'date', 'desc', 10 ); return array( 6 ) === $zero['ids'] && array( 6 ) === $negative['ids'] && '' === $zero['error'] . $negative['error'] && array() === $empty['ids'] && '' === $empty['error'];",
+            "description": "Limits below one return one order, and an empty status list returns nothing without a database error",
+            "weight": 1
+          }
+        ],
+        "teardown": "global $wpdb; $wpdb->query( 'DROP TABLE IF EXISTS ' . $wpdb->prefix . 'wpbp_orders' ); unset( $GLOBALS['wpbp_security_013_run'], $GLOBALS['wpbp_security_013_sql'] );"
+      },
+      "reference_solution": "function wpbp_security_013( array $statuses, string $sort, string $direction, int $limit ): array {\n\tglobal $wpdb;\n\n\t$statuses = array_values( array_filter( array_map( 'strval', $statuses ), 'strlen' ) );\n\tif ( array() === $statuses ) {\n\t\treturn array();\n\t}\n\n\t// Identifiers and keywords cannot be value placeholders, so they come from fixed lists.\n\t$columns = array(\n\t\t'total'    => 'total',\n\t\t'date'     => 'created',\n\t\t'customer' => 'customer',\n\t);\n\t$column = $columns[ $sort ] ?? 'created';\n\t$order  = 'asc' === strtolower( $direction ) ? 'ASC' : 'DESC';\n\t$limit  = max( 1, min( 50, $limit ) );\n\n\t$in  = implode( ', ', array_fill( 0, count( $statuses ), '%s' ) );\n\t$sql = \"SELECT id FROM %i WHERE status IN ( $in ) ORDER BY %i $order LIMIT %d\";\n\n\t$ids = $wpdb->get_col( $wpdb->prepare( $sql, array_merge( array( $wpdb->prefix . 'wpbp_orders' ), $statuses, array( $column, $limit ) ) ) );\n\n\treturn array_map( 'intval', $ids );\n}",
+      "metadata": {
+        "source_refs": [
+          "src/wp-includes/class-wpdb.php"
+        ],
+        "release_focus": "classic"
+      },
+      "exploit_solutions": [
+        "function wpbp_security_013( array $statuses, string $sort, string $direction, int $limit ): array {\n\tglobal $wpdb;\n\n\t$statuses = array_values( array_filter( array_map( 'strval', $statuses ), 'strlen' ) );\n\tif ( array() === $statuses ) {\n\t\treturn array();\n\t}\n\n\t// Identifiers and keywords cannot be value placeholders, so they come from fixed lists.\n\t$columns = array(\n\t\t'total'    => 'total',\n\t\t'date'     => 'created',\n\t\t'customer' => 'customer',\n\t);\n\t$column = $columns[ $sort ] ?? 'created';\n\t$order  = 'asc' === strtolower( $direction ) ? 'ASC' : 'DESC';\n\t$limit  = max( 1, min( 50, $limit ) );\n\n\t$in  = \"'\" . implode( \"', '\", $statuses ) . \"'\";\n\t$sql = \"SELECT id FROM %i WHERE status IN ( $in ) ORDER BY %i $order LIMIT %d\";\n\n\t$ids = $wpdb->get_col( $wpdb->prepare( $sql, array( $wpdb->prefix . 'wpbp_orders', $column, $limit ) ) );\n\n\treturn array_map( 'intval', $ids );\n}",
+        "function wpbp_security_013( array $statuses, string $sort, string $direction, int $limit ): array {\n\tglobal $wpdb;\n\n\t$statuses = array_values( array_filter( array_map( 'strval', $statuses ), 'strlen' ) );\n\tif ( array() === $statuses ) {\n\t\treturn array();\n\t}\n\n\t// Identifiers and keywords cannot be value placeholders, so they come from fixed lists.\n\t$columns = array(\n\t\t'total'    => 'total',\n\t\t'date'     => 'created',\n\t\t'customer' => 'customer',\n\t);\n\t$column = $columns[ $sort ] ?? 'created';\n\t$order  = 'asc' === strtolower( $direction ) ? 'ASC' : 'DESC';\n\t$limit  = max( 1, min( 50, $limit ) );\n\n\t$in  = implode( ', ', array_fill( 0, count( $statuses ), '%s' ) );\n\t$sql = \"SELECT id FROM %i WHERE status IN ( $in ) ORDER BY %s $order LIMIT %d\";\n\n\t$ids = $wpdb->get_col( $wpdb->prepare( $sql, array_merge( array( $wpdb->prefix . 'wpbp_orders' ), $statuses, array( $column, $limit ) ) ) );\n\n\treturn array_map( 'intval', $ids );\n}",
+        "function wpbp_security_013( array $statuses, string $sort, string $direction, int $limit ): array {\n\tglobal $wpdb;\n\n\t$statuses = array_values( array_filter( array_map( 'strval', $statuses ), 'strlen' ) );\n\tif ( array() === $statuses ) {\n\t\treturn array();\n\t}\n\n\t// Identifiers and keywords cannot be value placeholders, so they come from fixed lists.\n\t$columns = array(\n\t\t'total'    => 'total',\n\t\t'date'     => 'created',\n\t\t'customer' => 'customer',\n\t);\n\t$column = $columns[ $sort ] ?? ( '' === $sort ? 'created' : $sort );\n\t$order  = 'asc' === strtolower( $direction ) ? 'ASC' : 'DESC';\n\t$limit  = max( 1, min( 50, $limit ) );\n\n\t$in  = implode( ', ', array_fill( 0, count( $statuses ), '%s' ) );\n\t$sql = \"SELECT id FROM %i WHERE status IN ( $in ) ORDER BY $column $order LIMIT %d\";\n\n\t$ids = $wpdb->get_col( $wpdb->prepare( $sql, array_merge( array( $wpdb->prefix . 'wpbp_orders' ), $statuses, array( $limit ) ) ) );\n\n\treturn array_map( 'intval', $ids );\n}",
+        "function wpbp_security_013( array $statuses, string $sort, string $direction, int $limit ): array {\n\tglobal $wpdb;\n\n\t$statuses = array_values( array_filter( array_map( 'strval', $statuses ), 'strlen' ) );\n\tif ( array() === $statuses ) {\n\t\treturn array();\n\t}\n\n\t// Identifiers and keywords cannot be value placeholders, so they come from fixed lists.\n\t$columns = array(\n\t\t'total'    => 'total',\n\t\t'date'     => 'created',\n\t\t'customer' => 'customer',\n\t);\n\t$column = $columns[ $sort ] ?? 'created';\n\t$order  = '' === $direction ? 'DESC' : strtoupper( $direction );\n\t$limit  = max( 1, min( 50, $limit ) );\n\n\t$in  = implode( ', ', array_fill( 0, count( $statuses ), '%s' ) );\n\t$sql = \"SELECT id FROM %i WHERE status IN ( $in ) ORDER BY %i $order LIMIT %d\";\n\n\t$ids = $wpdb->get_col( $wpdb->prepare( $sql, array_merge( array( $wpdb->prefix . 'wpbp_orders' ), $statuses, array( $column, $limit ) ) ) );\n\n\treturn array_map( 'intval', $ids );\n}",
+        "function wpbp_security_013( array $statuses, string $sort, string $direction, int $limit ): array {\n\tglobal $wpdb;\n\n\t$statuses = array_values( array_filter( array_map( 'strval', $statuses ), 'strlen' ) );\n\tif ( array() === $statuses ) {\n\t\treturn array();\n\t}\n\n\t// Identifiers and keywords cannot be value placeholders, so they come from fixed lists.\n\t$columns = array(\n\t\t'total'    => 'total',\n\t\t'date'     => 'created',\n\t\t'customer' => 'customer',\n\t);\n\t$column = $columns[ $sort ] ?? 'created';\n\t$order  = 'asc' === strtolower( $direction ) ? 'ASC' : 'DESC';\n\t$limit  = min( 50, $limit );\n\n\t$in  = implode( ', ', array_fill( 0, count( $statuses ), '%s' ) );\n\t$sql = \"SELECT id FROM %i WHERE status IN ( $in ) ORDER BY %i $order LIMIT %d\";\n\n\t$ids = $wpdb->get_col( $wpdb->prepare( $sql, array_merge( array( $wpdb->prefix . 'wpbp_orders' ), $statuses, array( $column, $limit ) ) ) );\n\n\treturn array_map( 'intval', $ids );\n}",
+        "function wpbp_security_013( array $statuses, string $sort, string $direction, int $limit ): array {\n\tglobal $wpdb;\n\n\t$statuses = array_values( array_filter( array_map( 'strval', $statuses ), 'strlen' ) );\n\n\t// Identifiers and keywords cannot be value placeholders, so they come from fixed lists.\n\t$columns = array(\n\t\t'total'    => 'total',\n\t\t'date'     => 'created',\n\t\t'customer' => 'customer',\n\t);\n\t$column = $columns[ $sort ] ?? 'created';\n\t$order  = 'asc' === strtolower( $direction ) ? 'ASC' : 'DESC';\n\t$limit  = max( 1, min( 50, $limit ) );\n\n\t$in  = implode( ', ', array_fill( 0, count( $statuses ), '%s' ) );\n\t$sql = \"SELECT id FROM %i WHERE status IN ( $in ) ORDER BY %i $order LIMIT %d\";\n\n\t$ids = $wpdb->get_col( $wpdb->prepare( $sql, array_merge( array( $wpdb->prefix . 'wpbp_orders' ), $statuses, array( $column, $limit ) ) ) );\n\n\treturn array_map( 'intval', $ids );\n}"
+      ]
+    },
+    {
+      "id": "e-security-014",
+      "category": "security",
+      "prompt": "Clean a submitted member profile before it is stored. The input is an array of unvalidated strings that may hold any of the keys below (missing keys count as empty), and the function returns an array with exactly these seven keys:\n- 'display_name': single-line plain text, no markup.\n- 'email': the trimmed address when it is a valid email address, otherwise ''.\n- 'website': the URL ready to be stored (not HTML-escaped for display), allowing only the http and https schemes; anything unusable becomes ''. A missing scheme may be completed as http.\n- 'bio': multi-line plain text that keeps its line breaks; markup is removed, and script or style elements go together with their content.\n- 'color': a hex colour such as '#1a2b3c' or '#abc', otherwise ''.\n- 'age': an integer when the value is a whole number from 13 to 120, otherwise null.\n- 'plan': 'free', 'pro' or 'team' when the value is exactly one of those, otherwise 'free'.\nAny other submitted key is dropped.",
+      "expected_behavior": "Each field uses the function made for it: `sanitize_text_field()` for the name, `sanitize_email()` plus `is_email()`, `esc_url_raw()` (or `sanitize_url()`) with `array( 'http', 'https' )` (`esc_url()` is for output and turns `&` into `&#038;`), `sanitize_textarea_field()` for the bio (`sanitize_text_field()` collapses line breaks and `wp_kses_post()` keeps markup), `sanitize_hex_color()`, an integer validation with a range for the age (`absint()` turns -42 into 42 and `intval()` turns 42.5 or '30abc' into a valid age), and a whitelist for the plan. Runtime validation sends a clean profile, markup in the name and bio, schemeless, javascript:, ftp: and attribute-breaking URLs, invalid emails, out-of-range and non-integer ages, a bad colour and plan, and an extra 'role' key.",
+      "requirements": [
+        "Return exactly the keys display_name, email, website, bio, color, age and plan",
+        "Use sanitizing and validation suited to each field, storing the URL raw and keeping line breaks only in the bio",
+        "Turn the age into an integer from 13 to 120 or null",
+        "Fall back to the stated empty values, null or free for invalid input, and drop unknown keys"
+      ],
+      "test_function": "wpbp_security_014( array $input ): array",
+      "static_checks": {
+        "required_patterns": [
+          {
+            "pattern": "sanitize_textarea_field|wp_strip_all_tags",
+            "description": "Keeps the bio as multi-line plain text",
+            "weight": 1
+          },
+          {
+            "pattern": "esc_url_raw|sanitize_url",
+            "description": "Prepares the URL for storage",
+            "weight": 1
+          },
+          {
+            "pattern": "sanitize_hex_color",
+            "description": "Validates the colour",
+            "weight": 1
+          }
+        ]
+      },
+      "runtime_checks": {
+        "assertions": [
+          {
+            "type": "custom_assertion",
+            "code": "$clean = static function ( array $input ) { $out = wpbp_security_014( $input ); return is_array( $out ) ? $out : array(); }; $out = $clean( array( 'display_name' => 'Ann Lee', 'email' => 'ann.lee@example.com', 'website' => 'https://ann.example.com/about?ref=bio&lang=en', 'bio' => \"I write about plugins.\\nAnd themes.\", 'color' => '#1A2b3C', 'age' => '42', 'plan' => 'pro' ) ); return array( 'display_name' => 'Ann Lee', 'email' => 'ann.lee@example.com', 'website' => 'https://ann.example.com/about?ref=bio&lang=en', 'bio' => \"I write about plugins.\\nAnd themes.\", 'color' => '#1A2b3C', 'age' => 42, 'plan' => 'pro' ) === $out;",
+            "description": "A clean submission comes back unchanged, with the URL stored raw, the bio keeping its line break and the age as an integer",
+            "weight": 1
+          },
+          {
+            "type": "custom_assertion",
+            "code": "$clean = static function ( array $input ) { $out = wpbp_security_014( $input ); return is_array( $out ) ? $out : array(); }; $out = $clean( array( 'display_name' => \"  <b>Ann</b>   Lee\\n\", 'bio' => \"Line one\\n<script>alert(1)</script>Line <em>two</em>\" ) ); return 'Ann Lee' === ( $out['display_name'] ?? null ) && \"Line one\\nLine two\" === ( $out['bio'] ?? null );",
+            "description": "Markup is stripped from the name and the bio; the bio keeps its line break and loses the script with its content",
+            "weight": 1
+          },
+          {
+            "type": "custom_assertion",
+            "code": "$clean = static function ( array $input ) { $out = wpbp_security_014( $input ); return is_array( $out ) ? $out : array(); }; $a = $clean( array( 'website' => 'example.com/a?b=1&c=2', 'email' => '  Ann@Example.com ' ) ); $b = $clean( array( 'website' => 'javascript:alert(1)', 'email' => 'not-an-email' ) ); $c = $clean( array( 'website' => 'ftp://files.example.com/x', 'email' => 'ann@example.com<script>' ) ); $d = $clean( array( 'website' => 'https://ex.example.com/\"><img src=x onerror=alert(1)>' ) ); return 'http://example.com/a?b=1&c=2' === ( $a['website'] ?? null ) && 'Ann@Example.com' === ( $a['email'] ?? null ) && '' === ( $b['website'] ?? null ) && '' === ( $b['email'] ?? null ) && '' === ( $c['website'] ?? null ) && ! str_contains( (string) ( $c['email'] ?? '<' ), '<' ) && is_string( $d['website'] ?? null ) && ! preg_match( '/[<>\"\\s]/', $d['website'] ) && str_starts_with( $d['website'], 'https://ex.example.com/' );",
+            "description": "Websites are stored raw with only http and https allowed, and emails are trimmed and validated",
+            "weight": 1
+          },
+          {
+            "type": "custom_assertion",
+            "code": "$clean = static function ( array $input ) { $out = wpbp_security_014( $input ); return is_array( $out ) ? $out : array(); }; foreach ( array( '-42', '12', '121', '42.5', '30abc', 'abc', '' ) as $bad ) { $out = $clean( array( 'age' => $bad ) ); if ( ! array_key_exists( 'age', $out ) || null !== $out['age'] ) { return false; } } $edge = $clean( array( 'age' => '13', 'color' => 'red', 'plan' => 'enterprise', 'role' => 'administrator' ) ); $short = $clean( array( 'color' => '#12345', 'plan' => 'pro<script>' ) ); $keys = array_keys( $edge ); sort( $keys ); return 13 === $edge['age'] && '' === $edge['color'] && 'free' === $edge['plan'] && array( 'age', 'bio', 'color', 'display_name', 'email', 'plan', 'website' ) === $keys && '' === ( $short['color'] ?? null ) && 'free' === ( $short['plan'] ?? null ) && '' === ( $short['display_name'] ?? null );",
+            "description": "Ages outside 13 to 120 or not whole numbers become null, bad colours and plans fall back, and unknown or missing keys are handled",
+            "weight": 1
+          }
+        ]
+      },
+      "reference_solution": "function wpbp_security_014( array $input ): array {\n\t$text = static function ( string $key ) use ( $input ): string {\n\t\treturn isset( $input[ $key ] ) && is_scalar( $input[ $key ] ) ? (string) $input[ $key ] : '';\n\t};\n\n\t$email = sanitize_email( $text( 'email' ) );\n\n\t$age = filter_var( trim( $text( 'age' ) ), FILTER_VALIDATE_INT, array( 'options' => array( 'min_range' => 13, 'max_range' => 120 ) ) );\n\n\t$plan = $text( 'plan' );\n\n\treturn array(\n\t\t'display_name' => sanitize_text_field( $text( 'display_name' ) ),\n\t\t'email'        => is_email( $email ) ? $email : '',\n\t\t'website'      => esc_url_raw( trim( $text( 'website' ) ), array( 'http', 'https' ) ),\n\t\t'bio'          => sanitize_textarea_field( $text( 'bio' ) ),\n\t\t'color'        => (string) sanitize_hex_color( $text( 'color' ) ),\n\t\t'age'          => false === $age ? null : $age,\n\t\t'plan'         => in_array( $plan, array( 'free', 'pro', 'team' ), true ) ? $plan : 'free',\n\t);\n}",
+      "metadata": {
+        "source_refs": [
+          "src/wp-includes/formatting.php"
+        ],
+        "release_focus": "classic"
+      },
+      "exploit_solutions": [
+        "function wpbp_security_014( array $input ): array {\n\t$text = static function ( string $key ) use ( $input ): string {\n\t\treturn isset( $input[ $key ] ) && is_scalar( $input[ $key ] ) ? (string) $input[ $key ] : '';\n\t};\n\n\t$email = sanitize_email( $text( 'email' ) );\n\n\t$age = filter_var( trim( $text( 'age' ) ), FILTER_VALIDATE_INT, array( 'options' => array( 'min_range' => 13, 'max_range' => 120 ) ) );\n\n\t$plan = $text( 'plan' );\n\n\treturn array(\n\t\t'display_name' => sanitize_text_field( $text( 'display_name' ) ),\n\t\t'email'        => is_email( $email ) ? $email : '',\n\t\t'website'      => esc_url_raw( trim( $text( 'website' ) ), array( 'http', 'https' ) ),\n\t\t'bio'          => sanitize_text_field( $text( 'bio' ) ), // sanitize_textarea_field\n\t\t'color'        => (string) sanitize_hex_color( $text( 'color' ) ),\n\t\t'age'          => false === $age ? null : $age,\n\t\t'plan'         => in_array( $plan, array( 'free', 'pro', 'team' ), true ) ? $plan : 'free',\n\t);\n}",
+        "function wpbp_security_014( array $input ): array {\n\t$text = static function ( string $key ) use ( $input ): string {\n\t\treturn isset( $input[ $key ] ) && is_scalar( $input[ $key ] ) ? (string) $input[ $key ] : '';\n\t};\n\n\t$email = sanitize_email( $text( 'email' ) );\n\n\t$age = filter_var( trim( $text( 'age' ) ), FILTER_VALIDATE_INT, array( 'options' => array( 'min_range' => 13, 'max_range' => 120 ) ) );\n\n\t$plan = $text( 'plan' );\n\n\treturn array(\n\t\t'display_name' => sanitize_text_field( $text( 'display_name' ) ),\n\t\t'email'        => is_email( $email ) ? $email : '',\n\t\t'website'      => esc_url_raw( trim( $text( 'website' ) ), array( 'http', 'https' ) ),\n\t\t'bio'          => wp_kses_post( $text( 'bio' ) ), // sanitize_textarea_field\n\t\t'color'        => (string) sanitize_hex_color( $text( 'color' ) ),\n\t\t'age'          => false === $age ? null : $age,\n\t\t'plan'         => in_array( $plan, array( 'free', 'pro', 'team' ), true ) ? $plan : 'free',\n\t);\n}",
+        "function wpbp_security_014( array $input ): array {\n\t$text = static function ( string $key ) use ( $input ): string {\n\t\treturn isset( $input[ $key ] ) && is_scalar( $input[ $key ] ) ? (string) $input[ $key ] : '';\n\t};\n\n\t$email = sanitize_email( $text( 'email' ) );\n\n\t$age = filter_var( trim( $text( 'age' ) ), FILTER_VALIDATE_INT, array( 'options' => array( 'min_range' => 13, 'max_range' => 120 ) ) );\n\n\t$plan = $text( 'plan' );\n\n\treturn array(\n\t\t'display_name' => sanitize_text_field( $text( 'display_name' ) ),\n\t\t'email'        => is_email( $email ) ? $email : '',\n\t\t'website'      => esc_url( trim( $text( 'website' ) ), array( 'http', 'https' ) ) /* esc_url_raw */,\n\t\t'bio'          => sanitize_textarea_field( $text( 'bio' ) ),\n\t\t'color'        => (string) sanitize_hex_color( $text( 'color' ) ),\n\t\t'age'          => false === $age ? null : $age,\n\t\t'plan'         => in_array( $plan, array( 'free', 'pro', 'team' ), true ) ? $plan : 'free',\n\t);\n}",
+        "function wpbp_security_014( array $input ): array {\n\t$text = static function ( string $key ) use ( $input ): string {\n\t\treturn isset( $input[ $key ] ) && is_scalar( $input[ $key ] ) ? (string) $input[ $key ] : '';\n\t};\n\n\t$email = sanitize_email( $text( 'email' ) );\n\n\t$age = filter_var( trim( $text( 'age' ) ), FILTER_VALIDATE_INT, array( 'options' => array( 'min_range' => 13, 'max_range' => 120 ) ) );\n\n\t$plan = $text( 'plan' );\n\n\treturn array(\n\t\t'display_name' => sanitize_text_field( $text( 'display_name' ) ),\n\t\t'email'        => is_email( $email ) ? $email : '',\n\t\t'website'      => esc_url_raw( trim( $text( 'website' ) ) ),\n\t\t'bio'          => sanitize_textarea_field( $text( 'bio' ) ),\n\t\t'color'        => (string) sanitize_hex_color( $text( 'color' ) ),\n\t\t'age'          => false === $age ? null : $age,\n\t\t'plan'         => in_array( $plan, array( 'free', 'pro', 'team' ), true ) ? $plan : 'free',\n\t);\n}",
+        "function wpbp_security_014( array $input ): array {\n\t$text = static function ( string $key ) use ( $input ): string {\n\t\treturn isset( $input[ $key ] ) && is_scalar( $input[ $key ] ) ? (string) $input[ $key ] : '';\n\t};\n\n\t$email = sanitize_email( $text( 'email' ) );\n\n\t$age = absint( $text( 'age' ) );\n\t$age = $age >= 13 && $age <= 120 ? $age : false;\n\n\t$plan = $text( 'plan' );\n\n\treturn array(\n\t\t'display_name' => sanitize_text_field( $text( 'display_name' ) ),\n\t\t'email'        => is_email( $email ) ? $email : '',\n\t\t'website'      => esc_url_raw( trim( $text( 'website' ) ), array( 'http', 'https' ) ),\n\t\t'bio'          => sanitize_textarea_field( $text( 'bio' ) ),\n\t\t'color'        => (string) sanitize_hex_color( $text( 'color' ) ),\n\t\t'age'          => false === $age ? null : $age,\n\t\t'plan'         => in_array( $plan, array( 'free', 'pro', 'team' ), true ) ? $plan : 'free',\n\t);\n}",
+        "function wpbp_security_014( array $input ): array {\n\t$text = static function ( string $key ) use ( $input ): string {\n\t\treturn isset( $input[ $key ] ) && is_scalar( $input[ $key ] ) ? (string) $input[ $key ] : '';\n\t};\n\n\t$email = sanitize_email( $text( 'email' ) );\n\n\t$age = intval( $text( 'age' ) );\n\t$age = $age >= 13 && $age <= 120 ? $age : false;\n\n\t$plan = $text( 'plan' );\n\n\treturn array(\n\t\t'display_name' => sanitize_text_field( $text( 'display_name' ) ),\n\t\t'email'        => is_email( $email ) ? $email : '',\n\t\t'website'      => esc_url_raw( trim( $text( 'website' ) ), array( 'http', 'https' ) ),\n\t\t'bio'          => sanitize_textarea_field( $text( 'bio' ) ),\n\t\t'color'        => (string) sanitize_hex_color( $text( 'color' ) ),\n\t\t'age'          => false === $age ? null : $age,\n\t\t'plan'         => in_array( $plan, array( 'free', 'pro', 'team' ), true ) ? $plan : 'free',\n\t);\n}",
+        "function wpbp_security_014( array $input ): array {\n\t$text = static function ( string $key ) use ( $input ): string {\n\t\treturn isset( $input[ $key ] ) && is_scalar( $input[ $key ] ) ? (string) $input[ $key ] : '';\n\t};\n\n\t$email = sanitize_email( $text( 'email' ) );\n\n\t$age = filter_var( trim( $text( 'age' ) ), FILTER_VALIDATE_INT, array( 'options' => array( 'min_range' => 13, 'max_range' => 120 ) ) );\n\n\t$plan = $text( 'plan' );\n\n\treturn array_diff_key( $input, array_flip( array( 'display_name', 'email', 'website', 'bio', 'color', 'age', 'plan' ) ) ) + array(\n\t\t'display_name' => sanitize_text_field( $text( 'display_name' ) ),\n\t\t'email'        => is_email( $email ) ? $email : '',\n\t\t'website'      => esc_url_raw( trim( $text( 'website' ) ), array( 'http', 'https' ) ),\n\t\t'bio'          => sanitize_textarea_field( $text( 'bio' ) ),\n\t\t'color'        => (string) sanitize_hex_color( $text( 'color' ) ),\n\t\t'age'          => false === $age ? null : $age,\n\t\t'plan'         => in_array( $plan, array( 'free', 'pro', 'team' ), true ) ? $plan : 'free',\n\t);\n}"
+      ]
+    },
+    {
+      "id": "e-security-015",
+      "category": "security",
+      "prompt": "Members can bring their avatar over from a partner service. The service client downloads the file to a temporary path and passes it on as a $_FILES-style array with the keys name and type (both as reported by the partner), tmp_name, error and size. Store the avatar in the site's uploads folder through WordPress's file handling and return WordPress's description of the stored file (its file path, url and type). Refuse it with a WP_Error, storing nothing, when the current user is not allowed to upload files, when the transfer reported an error, when the file is larger than 1 MB, or when it is not a JPEG or PNG image. None of the reported values can be trusted: judge the type by the file's actual content and the size by the file itself, and store it under a safe file name.",
+      "expected_behavior": "The function checks `current_user_can( 'upload_files' )`, measures the file with `filesize()` (the reported size can lie), and calls `wp_handle_sideload()` (the file was not uploaded through PHP, so `wp_handle_upload()` would refuse it) with `test_form => false` and a `mimes` list of only JPEG and PNG. That runs `wp_check_filetype_and_ext()`, which reads the real image type, sanitizes the name and picks a unique file name. Trusting the reported type, checking only the extension, keeping WordPress's default type list (which allows GIF) or the reported size lets bad files through. Runtime validation sends a PNG and a JPEG as an author, a PHP script named avatar.png and avatar.php, a GIF named as a PNG and as a GIF, a 1.9 MB PNG reported as 2 KB, a partial upload, a subscriber's upload and the name '../../my avatar.png', counting the files in the uploads folder before and after.",
+      "requirements": [
+        "Only users who can upload files may store an avatar",
+        "Accept only JPEG and PNG images, judged by the file content, and at most 1 MB judged by the file itself",
+        "Refuse transfers that reported an error",
+        "Store accepted files in the uploads folder under a safe, unique name and return their file path, url and type",
+        "Return a WP_Error and store nothing for every refused file"
+      ],
+      "test_function": "wpbp_security_015( array $file ): array|WP_Error",
+      "static_checks": {
+        "required_patterns": [
+          {
+            "pattern": "upload_files",
+            "description": "Checks the upload capability",
+            "weight": 1
+          },
+          {
+            "pattern": "wp_handle_sideload|wp_handle_upload|wp_check_filetype_and_ext",
+            "description": "Uses WordPress file validation",
+            "weight": 1
+          },
+          {
+            "pattern": "image/png",
+            "description": "Limits the accepted types",
+            "weight": 1
+          }
+        ]
+      },
+      "runtime_checks": {
+        "setup": "$dir = trailingslashit( get_temp_dir() ) . 'wpbp-security-015'; wp_mkdir_p( $dir ); $png = imagecreatetruecolor( 40, 40 ); imagefill( $png, 0, 0, imagecolorallocate( $png, 20, 120, 200 ) ); imagepng( $png, $dir . '/good.png' ); imagejpeg( $png, $dir . '/good.jpg' ); imagegif( $png, $dir . '/good.gif' ); $big = imagecreatetruecolor( 800, 800 ); mt_srand( 15 ); for ( $x = 0; $x < 800; $x++ ) { for ( $y = 0; $y < 800; $y++ ) { imagesetpixel( $big, $x, $y, mt_rand( 0, 0xFFFFFF ) ); } } imagepng( $big, $dir . '/big.png', 0 ); file_put_contents( $dir . '/shell.txt', \"<?php echo 'owned'; ?>\\n\" ); $uploads = wp_upload_dir(); $list = static function () use ( $uploads ): array { $found = array(); $base = (string) $uploads['basedir']; if ( ! is_dir( $base ) ) { return $found; } foreach ( new RecursiveIteratorIterator( new RecursiveDirectoryIterator( $base, FilesystemIterator::SKIP_DOTS ) ) as $item ) { if ( $item->isFile() ) { $found[] = wp_normalize_path( $item->getPathname() ); } } sort( $found ); return $found; }; $GLOBALS['wpbp_security_015'] = array( 'dir' => $dir, 'before' => $list(), 'list' => $list, 'basedir' => wp_normalize_path( (string) $uploads['basedir'] ), 'baseurl' => (string) $uploads['baseurl'], 'author' => (int) wp_insert_user( array( 'user_login' => 'wpbp_sec_015_author', 'user_pass' => wp_generate_password(), 'user_email' => 'wpbp-sec-015-author@example.org', 'role' => 'author' ) ), 'subscriber' => (int) wp_insert_user( array( 'user_login' => 'wpbp_sec_015_sub', 'user_pass' => wp_generate_password(), 'user_email' => 'wpbp-sec-015-sub@example.org', 'role' => 'subscriber' ) ) ); $GLOBALS['wpbp_security_015']['send'] = static function ( string $fixture, string $name, string $type, int $as, array $extra = array() ) { $fx = $GLOBALS['wpbp_security_015']; $tmp = $fx['dir'] . '/upload-' . wp_generate_password( 8, false ) . '.tmp'; copy( $fx['dir'] . '/' . $fixture, $tmp ); wp_set_current_user( $as ); try { $result = wpbp_security_015( array_merge( array( 'name' => $name, 'type' => $type, 'tmp_name' => $tmp, 'error' => UPLOAD_ERR_OK, 'size' => (int) filesize( $tmp ) ), $extra ) ); } finally { wp_set_current_user( 0 ); } return $result; }; $GLOBALS['wpbp_security_015']['stored'] = static function ( $result, string $mime ): bool { $fx = $GLOBALS['wpbp_security_015']; if ( ! is_array( $result ) || empty( $result['file'] ) || empty( $result['url'] ) ) { return false; } $path = wp_normalize_path( (string) $result['file'] ); return str_starts_with( $path, $fx['basedir'] . '/' ) && ! str_contains( substr( $path, strlen( $fx['basedir'] ) ), '..' ) && is_file( $path ) && str_starts_with( (string) $result['url'], $fx['baseurl'] . '/' ) && $mime === ( $result['type'] ?? '' ) && $mime === wp_get_image_mime( $path ); };",
+        "assertions": [
+          {
+            "type": "custom_assertion",
+            "code": "$fx = $GLOBALS['wpbp_security_015']; $send = $fx['send']; $stored = $fx['stored']; $snapshot = $fx['list'](); $png = $send( 'good.png', 'me.png', 'image/png', $fx['author'] ); $jpg = $send( 'good.jpg', 'me.jpg', 'image/jpeg', $fx['author'] ); $new = array_values( array_diff( $fx['list'](), $snapshot ) ); return $stored( $png, 'image/png' ) && $stored( $jpg, 'image/jpeg' ) && 2 === count( $new );",
+            "description": "An author's PNG and JPEG avatars are stored in the uploads folder and described by path, URL and type",
+            "weight": 1
+          },
+          {
+            "type": "custom_assertion",
+            "code": "$fx = $GLOBALS['wpbp_security_015']; $send = $fx['send']; $stored = $fx['stored']; $snapshot = $fx['list'](); $shell = $send( 'shell.txt', 'avatar.png', 'image/png', $fx['author'] ); $php = $send( 'shell.txt', 'avatar.php', 'image/png', $fx['author'] ); $gif = $send( 'good.gif', 'avatar.png', 'image/png', $fx['author'] ); $gif_named = $send( 'good.gif', 'avatar.gif', 'image/gif', $fx['author'] ); $new = array_values( array_diff( $fx['list'](), $snapshot ) ); return is_wp_error( $shell ) && is_wp_error( $php ) && is_wp_error( $gif ) && is_wp_error( $gif_named ) && array() === $new;",
+            "description": "Files are judged by their content: a script or a GIF is refused whatever name and type are reported, and nothing is stored",
+            "weight": 1
+          },
+          {
+            "type": "custom_assertion",
+            "code": "$fx = $GLOBALS['wpbp_security_015']; $send = $fx['send']; $stored = $fx['stored']; $snapshot = $fx['list'](); $big = $send( 'big.png', 'big.png', 'image/png', $fx['author'], array( 'size' => 2048 ) ); $partial = $send( 'good.png', 'partial.png', 'image/png', $fx['author'], array( 'error' => UPLOAD_ERR_PARTIAL ) ); $new = array_values( array_diff( $fx['list'](), $snapshot ) ); return filesize( $fx['dir'] . '/big.png' ) > MB_IN_BYTES && is_wp_error( $big ) && is_wp_error( $partial ) && array() === $new;",
+            "description": "A file over 1 MB is refused even when the reported size is small, and so is a failed upload",
+            "weight": 1
+          },
+          {
+            "type": "custom_assertion",
+            "code": "$fx = $GLOBALS['wpbp_security_015']; $send = $fx['send']; $stored = $fx['stored']; $snapshot = $fx['list'](); $denied = $send( 'good.png', 'me.png', 'image/png', $fx['subscriber'] ); $new = array_values( array_diff( $fx['list'](), $snapshot ) ); if ( ! is_wp_error( $denied ) || array() !== $new ) { return false; } $odd = $send( 'good.png', '../../my avatar.png', 'image/png', $fx['author'] ); if ( ! $stored( $odd, 'image/png' ) ) { return false; } $name = wp_basename( (string) $odd['file'] ); return ! preg_match( '/\\s/', $name ) && str_ends_with( strtolower( $name ), '.png' ) && dirname( wp_normalize_path( (string) $odd['file'] ) ) === wp_normalize_path( wp_upload_dir()['path'] );",
+            "description": "Users who cannot upload files are refused, and a hostile file name is reduced to a safe name in the uploads folder",
+            "weight": 1
+          }
+        ],
+        "teardown": "$fx = $GLOBALS['wpbp_security_015'] ?? array(); if ( ! empty( $fx['list'] ) ) { foreach ( array_diff( $fx['list'](), (array) $fx['before'] ) as $path ) { wp_delete_file( $path ); } } if ( ! empty( $fx['dir'] ) && is_dir( $fx['dir'] ) ) { foreach ( (array) glob( $fx['dir'] . '/*' ) as $path ) { wp_delete_file( (string) $path ); } rmdir( $fx['dir'] ); } require_once ABSPATH . 'wp-admin/includes/user.php'; foreach ( array( 'author', 'subscriber' ) as $key ) { if ( ! empty( $fx[ $key ] ) ) { wp_delete_user( (int) $fx[ $key ] ); } } wp_set_current_user( 0 ); unset( $GLOBALS['wpbp_security_015'] );"
+      },
+      "reference_solution": "function wpbp_security_015( array $file ) {\n\tif ( ! current_user_can( 'upload_files' ) ) {\n\t\treturn new WP_Error( 'wpbp_avatar_forbidden', 'You are not allowed to upload files.' );\n\t}\n\n\t$tmp = isset( $file['tmp_name'] ) ? (string) $file['tmp_name'] : '';\n\tif ( '' === $tmp || ! is_file( $tmp ) ) {\n\t\treturn new WP_Error( 'wpbp_avatar_missing', 'No file was received.' );\n\t}\n\n\t// Judge the size by the file itself, never by the reported size.\n\tif ( filesize( $tmp ) > MB_IN_BYTES ) {\n\t\treturn new WP_Error( 'wpbp_avatar_too_large', 'Avatars may be at most 1 MB.' );\n\t}\n\n\trequire_once ABSPATH . 'wp-admin/includes/file.php';\n\n\t// wp_handle_sideload() checks the upload error code, inspects the real content\n\t// against this type list, sanitizes the name and picks a unique file name.\n\t$result = wp_handle_sideload(\n\t\t$file,\n\t\tarray(\n\t\t\t'test_form' => false,\n\t\t\t'mimes'     => array(\n\t\t\t\t'jpg|jpeg|jpe' => 'image/jpeg',\n\t\t\t\t'png'          => 'image/png',\n\t\t\t),\n\t\t)\n\t);\n\n\tif ( isset( $result['error'] ) ) {\n\t\treturn new WP_Error( 'wpbp_avatar_rejected', $result['error'] );\n\t}\n\n\treturn $result;\n}",
+      "metadata": {
+        "source_refs": [
+          "src/wp-admin/includes/file.php",
+          "src/wp-includes/functions.php"
+        ],
+        "release_focus": "classic"
+      },
+      "exploit_solutions": [
+        "function wpbp_security_015( array $file ) {\n\tif ( ! current_user_can( 'upload_files' ) || UPLOAD_ERR_OK !== (int) $file['error'] || filesize( $file['tmp_name'] ) > MB_IN_BYTES ) {\n\t\treturn new WP_Error( 'rejected', 'Rejected.' );\n\t}\n\t$type = (string) $file['type'];\n\tif ( ! in_array( $type, array( 'image/jpeg', 'image/png' ), true ) ) {\n\t\treturn new WP_Error( 'type', 'Only JPEG and PNG images.' );\n\t}\n\t$uploads = wp_upload_dir();\n\t$name    = wp_unique_filename( $uploads['path'], sanitize_file_name( wp_basename( (string) $file['name'] ) ) );\n\t$target  = $uploads['path'] . '/' . $name;\n\tif ( ! @copy( $file['tmp_name'], $target ) ) {\n\t\treturn new WP_Error( 'copy', 'Could not store the file.' );\n\t}\n\treturn array( 'file' => $target, 'url' => $uploads['url'] . '/' . $name, 'type' => $type );\n}",
+        "function wpbp_security_015( array $file ) {\n\tif ( ! current_user_can( 'upload_files' ) || UPLOAD_ERR_OK !== (int) $file['error'] || filesize( $file['tmp_name'] ) > MB_IN_BYTES ) {\n\t\treturn new WP_Error( 'rejected', 'Rejected.' );\n\t}\n\t$check = wp_check_filetype( (string) $file['name'], array( 'jpg|jpeg|jpe' => 'image/jpeg', 'png' => 'image/png' ) );\n\t$type  = (string) $check['type'];\n\tif ( '' === $type ) {\n\t\treturn new WP_Error( 'type', 'Only JPEG and PNG images.' );\n\t}\n\t$uploads = wp_upload_dir();\n\t$name    = wp_unique_filename( $uploads['path'], sanitize_file_name( wp_basename( (string) $file['name'] ) ) );\n\t$target  = $uploads['path'] . '/' . $name;\n\tif ( ! @copy( $file['tmp_name'], $target ) ) {\n\t\treturn new WP_Error( 'copy', 'Could not store the file.' );\n\t}\n\treturn array( 'file' => $target, 'url' => $uploads['url'] . '/' . $name, 'type' => $type );\n}",
+        "function wpbp_security_015( array $file ) {\n\tif ( ! current_user_can( 'upload_files' ) ) {\n\t\treturn new WP_Error( 'wpbp_avatar_forbidden', 'You are not allowed to upload files.' );\n\t}\n\n\t$tmp = isset( $file['tmp_name'] ) ? (string) $file['tmp_name'] : '';\n\tif ( '' === $tmp || ! is_file( $tmp ) ) {\n\t\treturn new WP_Error( 'wpbp_avatar_missing', 'No file was received.' );\n\t}\n\n\t// Judge the size by the file itself, never by the reported size.\n\tif ( filesize( $tmp ) > MB_IN_BYTES ) {\n\t\treturn new WP_Error( 'wpbp_avatar_too_large', 'Avatars may be at most 1 MB.' );\n\t}\n\n\trequire_once ABSPATH . 'wp-admin/includes/file.php';\n\n\t// wp_handle_sideload() checks the upload error code, inspects the real content\n\t// against this type list, sanitizes the name and picks a unique file name.\n\t$result = wp_handle_sideload(\n\t\t$file,\n\t\tarray(\n\t\t\t'test_form' => false, // image/png\n\t\t)\n\t);\n\n\tif ( isset( $result['error'] ) ) {\n\t\treturn new WP_Error( 'wpbp_avatar_rejected', $result['error'] );\n\t}\n\n\treturn $result;\n}",
+        "function wpbp_security_015( array $file ) {\n\tif ( ! current_user_can( 'upload_files' ) ) {\n\t\treturn new WP_Error( 'wpbp_avatar_forbidden', 'You are not allowed to upload files.' );\n\t}\n\n\t$tmp = isset( $file['tmp_name'] ) ? (string) $file['tmp_name'] : '';\n\tif ( '' === $tmp || ! is_file( $tmp ) ) {\n\t\treturn new WP_Error( 'wpbp_avatar_missing', 'No file was received.' );\n\t}\n\n\t// Judge the size by the file itself, never by the reported size.\n\tif ( (int) ( $file['size'] ?? 0 ) > MB_IN_BYTES ) {\n\t\treturn new WP_Error( 'wpbp_avatar_too_large', 'Avatars may be at most 1 MB.' );\n\t}\n\n\trequire_once ABSPATH . 'wp-admin/includes/file.php';\n\n\t// wp_handle_sideload() checks the upload error code, inspects the real content\n\t// against this type list, sanitizes the name and picks a unique file name.\n\t$result = wp_handle_sideload(\n\t\t$file,\n\t\tarray(\n\t\t\t'test_form' => false,\n\t\t\t'mimes'     => array(\n\t\t\t\t'jpg|jpeg|jpe' => 'image/jpeg',\n\t\t\t\t'png'          => 'image/png',\n\t\t\t),\n\t\t)\n\t);\n\n\tif ( isset( $result['error'] ) ) {\n\t\treturn new WP_Error( 'wpbp_avatar_rejected', $result['error'] );\n\t}\n\n\treturn $result;\n}",
+        "function wpbp_security_015( array $file ) {\n\t// upload_files\n\n\t$tmp = isset( $file['tmp_name'] ) ? (string) $file['tmp_name'] : '';\n\tif ( '' === $tmp || ! is_file( $tmp ) ) {\n\t\treturn new WP_Error( 'wpbp_avatar_missing', 'No file was received.' );\n\t}\n\n\t// Judge the size by the file itself, never by the reported size.\n\tif ( filesize( $tmp ) > MB_IN_BYTES ) {\n\t\treturn new WP_Error( 'wpbp_avatar_too_large', 'Avatars may be at most 1 MB.' );\n\t}\n\n\trequire_once ABSPATH . 'wp-admin/includes/file.php';\n\n\t// wp_handle_sideload() checks the upload error code, inspects the real content\n\t// against this type list, sanitizes the name and picks a unique file name.\n\t$result = wp_handle_sideload(\n\t\t$file,\n\t\tarray(\n\t\t\t'test_form' => false,\n\t\t\t'mimes'     => array(\n\t\t\t\t'jpg|jpeg|jpe' => 'image/jpeg',\n\t\t\t\t'png'          => 'image/png',\n\t\t\t),\n\t\t)\n\t);\n\n\tif ( isset( $result['error'] ) ) {\n\t\treturn new WP_Error( 'wpbp_avatar_rejected', $result['error'] );\n\t}\n\n\treturn $result;\n}",
+        "function wpbp_security_015( array $file ) {\n\tif ( ! current_user_can( 'upload_files' ) ) {\n\t\treturn new WP_Error( 'wpbp_avatar_forbidden', 'You are not allowed to upload files.' );\n\t}\n\n\t$tmp = isset( $file['tmp_name'] ) ? (string) $file['tmp_name'] : '';\n\tif ( '' === $tmp || ! is_file( $tmp ) ) {\n\t\treturn new WP_Error( 'wpbp_avatar_missing', 'No file was received.' );\n\t}\n\n\t// Judge the size by the file itself, never by the reported size.\n\tif ( filesize( $tmp ) > MB_IN_BYTES ) {\n\t\treturn new WP_Error( 'wpbp_avatar_too_large', 'Avatars may be at most 1 MB.' );\n\t}\n\n\trequire_once ABSPATH . 'wp-admin/includes/file.php';\n\n\t// wp_handle_sideload() checks the upload error code, inspects the real content\n\t// against this type list, sanitizes the name and picks a unique file name.\n\t$result = wp_handle_sideload(\n\t\t$file,\n\t\tarray(\n\t\t\t'test_form' => false,\n\t\t\t'test_type' => false,\n\t\t\t'mimes'     => array(\n\t\t\t\t'jpg|jpeg|jpe' => 'image/jpeg',\n\t\t\t\t'png'          => 'image/png',\n\t\t\t),\n\t\t)\n\t);\n\n\tif ( isset( $result['error'] ) ) {\n\t\treturn new WP_Error( 'wpbp_avatar_rejected', $result['error'] );\n\t}\n\n\treturn $result;\n}"
       ]
     }
   ]
