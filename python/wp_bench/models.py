@@ -59,6 +59,20 @@ class ModelGeneration:
     completion_tokens: int | None = None
     total_tokens: int | None = None
     cost_usd: float | None = None
+    #: Provider stop reason, normalized by LiteLLM to the OpenAI vocabulary
+    #: ("stop", "length", "content_filter", "tool_calls"); None when the
+    #: provider does not report one.
+    finish_reason: str | None = None
+
+    @property
+    def truncated(self) -> bool:
+        """True when the provider stopped because the token budget ran out.
+
+        A truncated completion is often empty or cut mid-code (e.g. a
+        reasoning model that spent its context thinking). It still grades
+        as the model's answer; this flag only makes the cause auditable.
+        """
+        return self.finish_reason == "length"
 
     def usage_dict(self) -> dict[str, Any]:
         """Usage object in the canonical result-record shape."""
@@ -159,6 +173,7 @@ class ModelInterface:
             completion_tokens=usage["completion_tokens"],
             total_tokens=usage["total_tokens"],
             cost_usd=_estimate_cost_safe(response),
+            finish_reason=_extract_finish_reason(choice),
         )
 
     def _retry_enabled_for(self, error: BaseException) -> bool:
@@ -197,6 +212,14 @@ def _is_unsupported_temperature_error(error: BadRequestError) -> bool:
     # ("don't support temperature=0").
     message = str(error)
     return "`temperature` is deprecated" in message or "support temperature=" in message
+
+
+def _extract_finish_reason(choice: Any) -> str | None:
+    """Read the stop reason defensively; providers may omit it."""
+    value = getattr(choice, "finish_reason", None)
+    if value is None and isinstance(choice, dict):
+        value = choice.get("finish_reason")
+    return value if isinstance(value, str) and value else None
 
 
 def _extract_usage(response: Any) -> dict[str, int | None]:

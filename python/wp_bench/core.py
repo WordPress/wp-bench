@@ -35,6 +35,7 @@ from .output import (
     print_systemic_abort,
     print_test_error,
     print_test_warning,
+    print_truncation_warning,
 )
 from .records import (
     RESULT_SCHEMA_VERSION,
@@ -44,6 +45,7 @@ from .records import (
     errored_test_ids,
     execution_record_passed,
     sort_records,
+    truncated_test_ids,
 )
 from .results_io import RecordStream, open_run_artifacts, write_results_json
 from .scoring import SCORING_VERSION, ScoreAggregator, UsageAggregator
@@ -221,6 +223,8 @@ def _model_call_info(generation: Any) -> dict[str, Any]:
         "retry_count": generation.retry_count,
         "provider_response_id": generation.provider_response_id,
         "temperature_fallback": generation.temperature_fallback,
+        "finish_reason": generation.finish_reason,
+        "truncated": generation.truncated,
     }
 
 
@@ -534,6 +538,7 @@ class BenchmarkRunner(_ResultBookkeeping):
                 ),
                 "continue_on_error": self.config.run.continue_on_error,
                 "errored_test_ids": errored_test_ids(self.records),
+                "truncated_test_ids": truncated_test_ids(self.records),
                 "usage": self.usage_aggregator.summary(),
                 "scores": summary.as_scores_dict(),
             },
@@ -547,6 +552,8 @@ class BenchmarkRunner(_ResultBookkeeping):
             if failures:
                 print_reference_solution_failures(failures)
                 raise SystemExit(1)
+        else:
+            print_truncation_warning(truncated_test_ids(self.records), len(self.records))
         return payload
 
     def _run_execution_tests(self, tests: list[ExecutionTest]) -> None:
@@ -1023,6 +1030,10 @@ class MultiModelRunner:
 
         print_comparison_table(self.results)
         print_skill_impact(self.results)
+        for display_name, result in self.results.items():
+            print_truncation_warning(
+                result["truncated_test_ids"], len(result["results"]), label=display_name
+            )
         self._write_outputs()
         return self.results
 
@@ -1086,6 +1097,7 @@ class MultiModelRunner:
                     "base_model": result["base_model"],
                     "variant": result["variant"],
                     "scores": result["scores"],
+                    "truncated_test_ids": result["truncated_test_ids"],
                     "results": result["results"],
                 }
                 for name, result in self.results.items()
@@ -1147,6 +1159,7 @@ class SingleModelRunner(_ResultBookkeeping):
             "scoring_version": SCORING_VERSION,
             "usage": self.usage_aggregator.summary(),
             "errored_test_ids": errored_test_ids(self.records),
+            "truncated_test_ids": truncated_test_ids(self.records),
             "scores": summary.as_scores_dict(),
             "results": sort_records(self.records),
         }
