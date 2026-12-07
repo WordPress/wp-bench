@@ -125,6 +125,13 @@ suite score from it.** The canonical `.jsonl` appears only when a run finishes, 
 the timestamp in every filename is when the run *started*, so a run's JSON and JSONL
 share one name.
 
+Each record's `model_call.finish_reason` keeps the provider's stop reason, and
+`model_call.truncated` is `true` when it was `length`: the completion hit
+`max_tokens` or the provider's context window before finishing, as happens when a
+reasoning model spends its budget thinking. Truncated answers are graded as
+returned. `metadata.truncated_test_ids` lists them and the run ends with a
+warning, so a low score caused by a token budget is not mistaken for a wrong answer.
+
 ## Multi-Model Benchmarking
 
 Compare multiple models in a single run by listing them in your config:

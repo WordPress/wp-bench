@@ -16,7 +16,9 @@ from .config import ModelConfig
 #: field were removed (knowledge track removed).
 #: 2.1: added the "variant" block for skill-injection A/B runs.
 #: 2.2: dropped the "difficulty" field from every record.
-RESULT_SCHEMA_VERSION = "2.2"
+#: 2.3: "model_call" gained "finish_reason" and "truncated"; run metadata
+#: gained "truncated_test_ids".
+RESULT_SCHEMA_VERSION = "2.3"
 
 
 def _baseline_variant_info() -> dict[str, Any]:
@@ -201,3 +203,16 @@ def sort_records(records: list) -> list:
 def errored_test_ids(records: list) -> list:
     """Sorted ids of records that errored (run.continue_on_error)."""
     return sorted(record["test_id"] for record in records if record.get("error") is not None)
+
+
+def truncated_test_ids(records: list) -> list:
+    """Sorted ids of records whose completion hit the token limit.
+
+    These tests are still graded (a truncated answer is the model's
+    answer), but listing them separates "out of tokens" from "wrong".
+    """
+    return sorted(
+        record["test_id"]
+        for record in records
+        if (record.get("model_call") or {}).get("truncated")
+    )

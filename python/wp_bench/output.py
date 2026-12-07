@@ -64,6 +64,27 @@ def print_systemic_abort(error_count: int) -> None:
     )
 
 
+def print_truncation_warning(test_ids: list[str], total: int, label: str | None = None) -> None:
+    """Warn when completions stopped at the token limit (finish_reason "length").
+
+    Truncated answers are still graded, so the score stands; the warning
+    tells the reader that some failures may be budget, not ability (e.g. a
+    reasoning model exhausting a small context window or max_tokens).
+    """
+    if not test_ids:
+        return
+    who = f" for [cyan]{label}[/cyan]" if label else ""
+    console.print(
+        f"[yellow]⚠ {len(test_ids)} of {total} completion(s){who} hit the token "
+        f"limit (finish_reason=length) and were graded as returned:[/yellow] "
+        f"{', '.join(test_ids)}"
+    )
+    console.print(
+        "[dim]  Raise model.max_tokens or the provider's context window to "
+        "separate token budget from ability; see metadata.truncated_test_ids.[/dim]"
+    )
+
+
 def print_abort_message() -> None:
     """Display a message when the benchmark is aborted by the user."""
     panel = Panel(
