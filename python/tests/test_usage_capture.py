@@ -179,3 +179,124 @@ def test_result_record_contains_usage_and_model_call(
     run_usage = payload["metadata"]["usage"]
     assert run_usage["total_tokens"] == 150
     assert run_usage["estimated_cost_usd"] == 0.002
+
+
+def test_cost_estimation_resolves_litellm_alias_of(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import litellm
+    from litellm.utils import ModelResponse, Usage
+
+    monkeypatch.setitem(
+        litellm.model_cost,
+        "gemini/test-alias-target",
+        {
+            "input_cost_per_token": 1.5e-06,
+            "output_cost_per_token": 7.5e-06,
+            "litellm_provider": "gemini",
+            "mode": "chat",
+        },
+    )
+    monkeypatch.setitem(
+        litellm.model_cost,
+        "gemini/test-alias-model",
+        {"alias_of": "gemini/test-alias-target"},
+    )
+
+    prefixed = ModelResponse(
+        model="gemini/test-alias-model",
+        choices=[{"message": {"role": "assistant", "content": "answer"}}],
+        usage=Usage(prompt_tokens=178, completion_tokens=2041, total_tokens=2219),
+    )
+    monkeypatch.setattr(models_module, "completion", lambda **kwargs: prefixed)
+    model = ModelInterface(ModelConfig(name="gemini/test-alias-model"))
+
+    generation = model.generate_with_metadata("hello")
+    expected = 178 * 1.5e-06 + 2041 * 7.5e-06
+    assert generation.cost_usd == pytest.approx(expected)
+    assert ModelInterface.estimate_cost(prefixed) == pytest.approx(expected)
+
+
+def test_cost_estimation_resolves_unprefixed_response_alias(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import litellm
+    from litellm.utils import ModelResponse, Usage
+
+    monkeypatch.setitem(
+        litellm.model_cost,
+        "gemini/test-alias-target-unprefixed",
+        {
+            "input_cost_per_token": 2.0e-06,
+            "output_cost_per_token": 8.0e-06,
+            "litellm_provider": "gemini",
+            "mode": "chat",
+        },
+    )
+    monkeypatch.setitem(
+        litellm.model_cost,
+        "gemini/test-alias-unprefixed",
+        {"alias_of": "gemini/test-alias-target-unprefixed"},
+    )
+
+    # Provider returns bare model name with custom_llm_provider in _hidden_params.
+    response = ModelResponse(
+        model="test-alias-unprefixed",
+        choices=[{"message": {"role": "assistant", "content": "answer"}}],
+        usage=Usage(prompt_tokens=100, completion_tokens=50, total_tokens=150),
+    )
+    response._hidden_params = {"custom_llm_provider": "gemini"}
+    monkeypatch.setattr(models_module, "completion", lambda **kwargs: response)
+    model = ModelInterface(ModelConfig(name="gemini/test-alias-unprefixed"))
+
+    generation = model.generate_with_metadata("hello")
+    expected = 100 * 2.0e-06 + 50 * 8.0e-06
+    assert generation.cost_usd == pytest.approx(expected)
+
+
+def test_resolve_model_cost_alias_handles_chains_cycles_and_concrete_models(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import litellm
+
+    monkeypatch.setattr(
+        litellm,
+        "model_cost",
+        {
+            "provider/concrete": {"input_cost_per_token": 1e-06, "output_cost_per_token": 2e-06},
+            "provider/hop-1": {"alias_of": "provider/hop-2"},
+            "provider/hop-2": {"alias_of": "provider/concrete"},
+            "provider/cycle-a": {"alias_of": "provider/cycle-b"},
+            "provider/cycle-b": {"alias_of": "provider/cycle-a"},
+            "provider/dangling": {"alias_of": "provider/missing"},
+        },
+    )
+
+    assert (
+        models_module._resolve_model_cost_alias(SimpleNamespace(model="provider/hop-1"))
+        == "provider/concrete"
+    )
+    assert (
+        models_module._resolve_model_cost_alias(SimpleNamespace(model="provider/cycle-a"))
+        is None
+    )
+    assert (
+        models_module._resolve_model_cost_alias(SimpleNamespace(model="provider/dangling"))
+        is None
+    )
+    # Concrete response model must not be overridden by a configured alias.
+    assert (
+        models_module._resolve_model_cost_alias(
+            SimpleNamespace(model="provider/concrete"),
+            configured_model="provider/hop-1",
+        )
+        is None
+    )
+    # Unrecognized bare response model falls back to configured alias.
+    assert (
+        models_module._resolve_model_cost_alias(
+            SimpleNamespace(model="unknown-bare-name"),
+            configured_model="provider/hop-1",
+        )
+        == "provider/concrete"
+    )
