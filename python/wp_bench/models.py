@@ -13,6 +13,7 @@ import time
 from dataclasses import dataclass
 from typing import Any
 
+import litellm
 from litellm import completion, completion_cost
 from litellm.exceptions import (
     APIConnectionError,
@@ -158,7 +159,7 @@ class ModelInterface:
             prompt_tokens=usage["prompt_tokens"],
             completion_tokens=usage["completion_tokens"],
             total_tokens=usage["total_tokens"],
-            cost_usd=_estimate_cost_safe(response),
+            cost_usd=_estimate_cost_safe(response, model=self.config.name),
         )
 
     def _retry_enabled_for(self, error: BaseException) -> bool:
@@ -171,6 +172,9 @@ class ModelInterface:
 
     @staticmethod
     def estimate_cost(response: ModelResponse) -> float:
+        base_model = _resolve_model_cost_alias(response)
+        if base_model is not None:
+            return completion_cost(response, base_model=base_model)
         return completion_cost(response)
 
     def _completion_kwargs(self, prompt: str) -> dict[str, Any]:
@@ -220,7 +224,66 @@ def _extract_usage(response: Any) -> dict[str, int | None]:
     }
 
 
-def _estimate_cost_safe(response: Any) -> float | None:
+def _resolve_model_cost_alias(
+    response: Any,
+    configured_model: str | None = None,
+) -> str | None:
+    """Resolve LiteLLM ``model_cost`` ``alias_of`` entries to their target key.
+
+    LiteLLM's pricing map contains alias entries (for example,
+    ``{"gemini/gemini-4-helium": {"alias_of": "gemini/gemini-helium"}}``)
+    without inline token rates. Because ``completion_cost()`` does not follow
+    ``alias_of``, it silently returns ``0.0`` unless the resolved target is
+    supplied via ``base_model``.
+    """
+    model_cost = getattr(litellm, "model_cost", None)
+    if not isinstance(model_cost, dict):
+        return None
+
+    response_model = (
+        response.get("model")
+        if isinstance(response, dict)
+        else getattr(response, "model", None)
+    )
+    hidden_params = getattr(response, "_hidden_params", None)
+    provider = (
+        hidden_params.get("custom_llm_provider")
+        if isinstance(hidden_params, dict)
+        else None
+    )
+
+    candidates: list[str] = []
+    if isinstance(response_model, str) and response_model:
+        candidates.append(response_model)
+        if isinstance(provider, str) and provider and "/" not in response_model:
+            candidates.append(f"{provider}/{response_model}")
+    if isinstance(configured_model, str) and configured_model:
+        candidates.append(configured_model)
+
+    for candidate in candidates:
+        entry = model_cost.get(candidate)
+        if not isinstance(entry, dict):
+            continue
+        if not isinstance(entry.get("alias_of"), str):
+            # Directly priced entry; do not override with a fallback candidate.
+            return None
+        current = candidate
+        seen: set[str] = set()
+        while current not in seen:
+            seen.add(current)
+            current_entry = model_cost.get(current)
+            if not isinstance(current_entry, dict):
+                break
+            target = current_entry.get("alias_of")
+            if isinstance(target, str) and target:
+                current = target
+            else:
+                return current
+        return None
+    return None
+
+
+def _estimate_cost_safe(response: Any, model: str | None = None) -> float | None:
     """Best-effort cost estimate via LiteLLM; None when unpriceable.
 
     Cost is an estimate, not billing truth: unknown models, custom
@@ -228,7 +291,11 @@ def _estimate_cost_safe(response: Any) -> float | None:
     failures must never abort a benchmark run.
     """
     try:
-        cost = completion_cost(response)
+        base_model = _resolve_model_cost_alias(response, configured_model=model)
+        if base_model is not None:
+            cost = completion_cost(response, base_model=base_model)
+        else:
+            cost = completion_cost(response)
     except Exception:  # noqa: BLE001 -- best-effort estimate over arbitrary providers
         return None
     return float(cost) if isinstance(cost, (int, float)) else None
